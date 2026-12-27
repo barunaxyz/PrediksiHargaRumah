@@ -2,7 +2,8 @@ import pandas as pd
 import os
 
 # Load data
-file_path = r"c:\Users\barun\Prediksi-Harga-Rumah\data\raw\DATA RUMAH.xlsx"
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+file_path = os.path.join(ROOT_DIR, "data", "raw", "DATA RUMAH.xlsx")
 if not os.path.exists(file_path):
     print(f"File not found: {file_path}")
 else:

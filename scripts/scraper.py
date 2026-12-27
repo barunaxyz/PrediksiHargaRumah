@@ -49,7 +49,12 @@ def scrape_data(pages=1):
                         if price_match:
                             val_str = price_match.group(1)
                             unit = price_match.group(2).lower()
-                            val = float(val_str.replace(",", "."))
+                            if "." in val_str and "," in val_str:
+                                val = float(val_str.replace(".", "").replace(",", "."))
+                            elif "." in val_str and len(val_str.split(".")[-1]) == 3:
+                                val = float(val_str.replace(".", ""))
+                            else:
+                                val = float(val_str.replace(",", "."))
                             
                             if 'm' in unit:
                                 price = int(val * 1_000_000_000)
@@ -62,11 +67,13 @@ def scrape_data(pages=1):
                         
                         # LT
                         lt_match = re.search(r'LT\s*:\s*(\d+)', full_text, re.IGNORECASE)
-                        if lt_match: lt = int(lt_match.group(1))
+                        if lt_match:
+                            lt = int(lt_match.group(1))
                         
                         # LB
                         lb_match = re.search(r'LB\s*:\s*(\d+)', full_text, re.IGNORECASE)
-                        if lb_match: lb = int(lb_match.group(1))
+                        if lb_match:
+                            lb = int(lb_match.group(1))
                         
                         # KT/KM (Regex Heuristic)
                         # Pattern found: "LT: 76 m² LB: 375 m² 3 3"
@@ -107,7 +114,7 @@ def scrape_data(pages=1):
                                             clean_txt = re.sub(r'\D', '', txt)
                                             if clean_txt:
                                                 return int(clean_txt)
-                            except:
+                            except (ValueError, TypeError, AttributeError):
                                 pass
                             return 0
 
@@ -121,8 +128,10 @@ def scrape_data(pages=1):
                             # matches "375 m² 3 3 1" or "375 m2 3 3"
                             specs_match = re.search(r'LB\s*:\s*\d+\s*m[²2]?\s+(\d+)\s+(\d+)(?:\s+(\d+))?', full_text, re.IGNORECASE)
                             if specs_match:
-                                if kt == 0: kt = int(specs_match.group(1))
-                                if km == 0: km = int(specs_match.group(2))
+                                if kt == 0:
+                                    kt = int(specs_match.group(1))
+                                if km == 0:
+                                    km = int(specs_match.group(2))
                                 # Only split-second guess GRS if not found by icon
                                 if grs == 0 and specs_match.group(3):
                                     grs = int(specs_match.group(3))
@@ -130,20 +139,18 @@ def scrape_data(pages=1):
                                 # Fallback: Try to find ANY two small integers (1-9) close to end of string if above fails
                                 loose_match = re.findall(r'\s(\d)\s+(\d)\s', full_text)
                                 if loose_match:
-                                    if kt == 0: kt = int(loose_match[0][0])
-                                    if km == 0: km = int(loose_match[0][1])
+                                    if kt == 0:
+                                        kt = int(loose_match[0][0])
+                                    if km == 0:
+                                        km = int(loose_match[0][1])
                         
-                        # Defaults
-                        if kt == 0: kt = 2
-                        if km == 0: km = 1
-                        if grs == 0: grs = 1 # Default to 1 if genuinely not found (most houses have 1)
-                        
-                        if price > 0:
+                        # Skip listing if critical specs failed to parse (avoid polluting dataset with fake defaults)
+                        if price > 0 and lb > 0 and lt > 0 and kt > 0 and km > 0:
                             all_data.append({
                                 "NAMA RUMAH": nama_rumah,
                                 "HARGA": price,
-                                "LB": lb if lb > 0 else 60,
-                                "LT": lt if lt > 0 else 60,
+                                "LB": lb,
+                                "LT": lt,
                                 "KT": kt,
                                 "KM": km,
                                 "GRS": grs
@@ -208,8 +215,8 @@ def clean_price(price_text):
 
 def parse_int(text):
     try:
-         return int(''.join(filter(str.isdigit, text)))
-    except:
+        return int(''.join(filter(str.isdigit, text)))
+    except (ValueError, TypeError):
         return 0
 
 if __name__ == "__main__":

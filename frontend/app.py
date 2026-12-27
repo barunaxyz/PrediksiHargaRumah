@@ -1,3 +1,5 @@
+import hmac
+import html
 import os
 
 import plotly.graph_objects as go
@@ -32,7 +34,10 @@ def login_user():
 def login_admin(username, password):
     admin_username = os.getenv("ADMIN_USERNAME", "admin")
     admin_password = os.getenv("ADMIN_PASSWORD", "")
-    if username == admin_username and password == admin_password:
+    if not admin_password:
+        st.error("ADMIN_PASSWORD belum dikonfigurasi di environment (.env). Login Admin dinonaktifkan.")
+        return
+    if hmac.compare_digest(username, admin_username) and hmac.compare_digest(password, admin_password):
         st.session_state.role = "admin"
         st.rerun()
     else:
@@ -47,49 +52,63 @@ def logout():
 # -----------------------------------------------------------------------------
 # API HELPERS
 # -----------------------------------------------------------------------------
+def _api_headers():
+    api_key = os.getenv("API_KEY", "")
+    return {"X-API-Key": api_key} if api_key else {}
+
+
 def get_prediction(data):
     try:
-        response = requests.post(f"{API_URL}/predict", json=data)
+        response = requests.post(f"{API_URL}/predict", json=data, timeout=10)
         if response.status_code == 200:
             return response.json()
         return {"status": "error", "message": f"Status {response.status_code}"}
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
         return {"status": "error", "message": str(e)}
 
 
 def get_metrics():
     try:
-        response = requests.get(f"{API_URL}/metrics", timeout=2)
+        response = requests.get(
+            f"{API_URL}/metrics", headers=_api_headers(), timeout=5
+        )
         if response.status_code == 200:
             data = response.json()
             if data.get("status") == "success":
                 return data.get("data")
         return None
-    except:
+    except (requests.RequestException, ValueError):
         return None
 
 
 def get_logs(limit=50):
     try:
-        response = requests.get(f"{API_URL}/logs", params={"limit": limit}, timeout=5)
+        response = requests.get(
+            f"{API_URL}/logs",
+            params={"limit": limit},
+            headers=_api_headers(),
+            timeout=5,
+        )
         if response.status_code == 200:
             data = response.json()
             if data.get("status") == "success":
                 return data.get("data")
         return None
-    except:
+    except (requests.RequestException, ValueError):
         return None
 
 
 def get_drift():
     try:
-        response = requests.get(f"{API_URL}/drift", timeout=5)
+        response = requests.get(
+            f"{API_URL}/drift", headers=_api_headers(), timeout=5
+        )
         if response.status_code == 200:
             data = response.json()
             if data.get("status") == "success":
                 return data.get("data")
         return None
-    except:
+    except (requests.RequestException, ValueError):
         return None
 
 
@@ -138,7 +157,7 @@ def show_user_page():
     # Sidebar
     with st.sidebar:
         st.image("https://cdn-icons-png.flaticon.com/512/25/25694.png", width=50)
-        st.write(f"Logged in as: **User**")
+        st.write("Logged in as: **User**")
         if st.button("Logout", type="secondary"):
             logout()
 
@@ -202,7 +221,7 @@ def show_admin_page():
 
     with st.sidebar:
         st.image("https://cdn-icons-png.flaticon.com/512/97/97895.png", width=50)
-        st.write(f"Logged in as: **Admin**")
+        st.write("Logged in as: **Admin**")
         if st.button("Logout", type="secondary"):
             logout()
 
@@ -215,9 +234,9 @@ def show_admin_page():
             m2 = metrics.get("model2", {"name": "Backup Model", "r2": 0, "mape": 0})
             last_updated = metrics.get("last_updated", "-")
 
-            # Determine active based on logic (hardcoded logic replication for display)
+            # Determine active based on lowest MAPE
             active_name = m1["name"]
-            if m2["r2"] > m1["r2"]:
+            if m2.get("mape", float("inf")) < m1.get("mape", float("inf")):
                 active_name = m2["name"]
 
         else:
@@ -240,17 +259,17 @@ def show_admin_page():
             c1, c2 = st.columns(2)
             c1.metric("R2 Score", f"{m1['r2']:.4f}")
             c2.metric("MAPE", f"{m1['mape']:.2%}", delta_color="inverse")
-            if m2["r2"] > m1["r2"]:
-                st.caption("⚠️ Disabling (Lower Accuracy)")
+            if m2.get("mape", float("inf")) < m1.get("mape", float("inf")):
+                st.caption("⚠️ Disabling (Higher Error)")
             else:
                 st.success("✅ Active Model")
 
         with col2:
-            st.markdown(f"### 🔸 Model 2: {m2.get('name', 'Random Forest')}")
+            st.markdown(f"### 🔸 Model 2: {m2.get('name', 'Advanced Model')}")
             c3, c4 = st.columns(2)
             c3.metric("R2 Score", f"{m2['r2']:.4f}")
             c4.metric("MAPE", f"{m2['mape']:.2%}", delta_color="inverse")
-            if m2["r2"] > m1["r2"]:
+            if m2.get("mape", float("inf")) < m1.get("mape", float("inf")):
                 st.success("✅ Active Model")
             else:
                 st.caption("Cadangan (Backup)")
@@ -304,8 +323,10 @@ def show_admin_page():
                     # Shorten names for table
                     if "Linear" in model_used:
                         model_used = "Linear Reg."
-                    if "Forest" in model_used:
+                    elif "Forest" in model_used:
                         model_used = "Random Forest"
+                    elif "HistGradientBoosting" in model_used or "Gradient" in model_used:
+                        model_used = "HistGradBoost"
 
                     log_display.append(
                         {
@@ -387,7 +408,7 @@ def show_admin_page():
                     f"""
                 <div style="display: flex; justify-content: flex-end; margin-bottom: 10px;">
                     <span style="background: #e7f1ff; color: #0d6efd; padding: 4px 12px; border-radius: 20px; font-size: 0.75em; font-weight: 500;">
-                        Powered by {method_label}
+                        Powered by {html.escape(method_label)}
                     </span>
                 </div>
                 """,
@@ -431,8 +452,8 @@ def show_admin_page():
                     <div style="display: flex; align-items: flex-start; gap: 16px;">
                         <div style="color: {config["color"]}; font-size: 2.5em; line-height: 1;">{config["indicator"]}</div>
                         <div style="flex: 1;">
-                            <h3 style="margin: 0 0 8px 0; color: #212529; font-weight: 600; font-size: 1.25em;">{config["title"]}</h3>
-                            <p style="margin: 0; color: #495057; line-height: 1.5;">{config["desc"]}</p>
+                            <h3 style="margin: 0 0 8px 0; color: #212529; font-weight: 600; font-size: 1.25em;">{html.escape(config["title"])}</h3>
+                            <p style="margin: 0; color: #495057; line-height: 1.5;">{html.escape(config["desc"])}</p>
                         </div>
                         <div style="text-align: right; color: #6c757d; font-size: 0.875em;">
                             Berdasarkan<br><strong style="color: #212529;">{sample_count} prediksi</strong>
@@ -931,13 +952,13 @@ def show_admin_page():
                         card_html = f"""
                         <div style="background: white; padding: 20px; border-radius: 10px; border: 1px solid #e9ecef; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                                <span style="font-weight: 600; color: #212529;">{info["name"]}</span>
-                                <span style="background: {status_bg}; color: {status_color}; padding: 4px 12px; border-radius: 20px; font-size: 0.8em; font-weight: 500;">{status_text}</span>
+                                <span style="font-weight: 600; color: #212529;">{html.escape(str(info["name"]))}</span>
+                                <span style="background: {status_bg}; color: {status_color}; padding: 4px 12px; border-radius: 20px; font-size: 0.8em; font-weight: 500;">{html.escape(status_text)}</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; align-items: flex-end;">
                                 <div>
                                     <div style="color: #6c757d; font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.5px;">Rata-rata saat ini</div>
-                                    <div style="font-size: 1.5em; font-weight: 600; color: #212529;">{cur_val:.0f} <span style="font-size: 0.5em; font-weight: 400; color: #6c757d;">{info["unit"]}</span></div>
+                                    <div style="font-size: 1.5em; font-weight: 600; color: #212529;">{cur_val:.0f} <span style="font-size: 0.5em; font-weight: 400; color: #6c757d;">{html.escape(str(info["unit"]))}</span></div>
                                 </div>
                                 <div style="text-align: center; padding: 0 15px;">
                                     <span style="color: {arrow_color}; font-size: 1.5em;">{arrow}</span>
@@ -945,7 +966,7 @@ def show_admin_page():
                                 </div>
                                 <div style="text-align: right;">
                                     <div style="color: #6c757d; font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.5px;">Data historis</div>
-                                    <div style="font-size: 1.1em; color: #6c757d;">{ref_val:.0f} {info["unit"]}</div>
+                                    <div style="font-size: 1.1em; color: #6c757d;">{ref_val:.0f} {html.escape(str(info["unit"]))}</div>
                                 </div>
                             </div>
                         </div>

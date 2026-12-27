@@ -34,6 +34,7 @@ venv/
 # Project Specific
 data/raw/*.xlsx
 !data/raw/DATA RUMAH.xlsx
+api/logs/
 # Keep the main raw file but ignore temp/others if needed, actually user wants to keep the main file.
 # Ignoring the temp file explicitly just in case
 ~$*.xlsx

@@ -1,12 +1,12 @@
+import os
 import util as utils
 import pandas as pd
 
-def ambil_data():
-    X_train = utils.pickle_load(str(utils.dir_parent()) + utils.cek_path_os(konfig["train_set_path"][0]))
-    y_train = utils.pickle_load(str(utils.dir_parent()) + utils.cek_path_os(konfig["train_set_path"][1]))
+def ambil_data(konfig, root_dir):
+    X_train = utils.pickle_load(os.path.join(root_dir, konfig["train_set_path"][0]))
+    y_train = utils.pickle_load(os.path.join(root_dir, konfig["train_set_path"][1]))
     
-    train_set = pd.concat([X_train, y_train], axis = 1)
-    
+    train_set = pd.concat([X_train, y_train], axis=1)
     return train_set
     
 def cek_outlier(dataset, pengkali):
@@ -31,16 +31,16 @@ def cek_data(dataset, kolom, rentang, pengkali):
     return data_outlier
     
 def hapus_outlier(dataset, outlier):
-    try: 
-        return dataset[~dataset.index.isin(outlier.index)]
-    except:
+    if outlier is None or outlier.empty:
         return dataset
+    return dataset[~dataset.index.isin(outlier.index)]
     
 if __name__ == "__main__":
+    config_path = utils.get_config_path()
+    konfig = utils.load_params(config_path)
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(config_path)))
     
-    konfig = utils.load_params(str(utils.dir_parent()) + utils.get_params())
-    
-    train_set = ambil_data()
+    train_set = ambil_data(konfig, root_dir)
     
     outlier_LB = cek_data(train_set, "LB", konfig["blok_LB"][0], konfig["blok_LB"][1])
     outlier_LT = cek_data(train_set, "LT", konfig["blok_LT"][0], konfig["blok_LT"][1])
@@ -48,6 +48,6 @@ if __name__ == "__main__":
     train_set_clean = hapus_outlier(train_set, outlier_LB)
     train_set_clean = hapus_outlier(train_set_clean, outlier_LT)
     
-    utils.pickle_dump(train_set_clean[konfig["prediktor"]], str(utils.dir_parent()) + utils.cek_path_os(konfig["train_clean_set_path"][0]))
-    utils.pickle_dump(train_set_clean[konfig["label"]], str(utils.dir_parent()) + utils.cek_path_os(konfig["train_clean_set_path"][1]))
+    utils.pickle_dump(train_set_clean[konfig["prediktor"]], os.path.join(root_dir, konfig["train_clean_set_path"][0]))
+    utils.pickle_dump(train_set_clean[konfig["label"]], os.path.join(root_dir, konfig["train_clean_set_path"][1]))
 

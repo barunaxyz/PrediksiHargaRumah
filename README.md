@@ -35,9 +35,11 @@ Jika Anda ingin menjalankan secara manual satu per satu:
 
 1.  **Setup Environment**
     ```bash
+    # Salin konfigurasi environment dan isi ADMIN_PASSWORD
+    cp .env.example .env
+
     # Install dependencies
-    pip install -r api/requirements.txt
-    pip install -r frontend/requirements.txt
+    pip install -r requirements.txt
     ```
 
 2.  **Jalankan API (Terminal 1)**
@@ -54,11 +56,11 @@ Jika Anda ingin menjalankan secara manual satu per satu:
 
 ## 📂 Struktur Project
 
-- `api/`: Backend Flask untuk melayani prediksi dan metrik.
+- `api/`: Backend Flask untuk melayani prediksi, metrik, log, dan drift detection (termasuk `api/models/`).
 - `frontend/`: Tampilan UI menggunakan Streamlit.
-- `models/`: Tempat penyimpanan file model (`.pkl`) dan metrik (`.json`).
 - `data/`: Dataset mentah dan hasil cleaning.
-- `scripts/`: Script helper untuk training ulang dan maintenance.
+- `scripts/`: Script helper untuk scraping, training ulang, dan maintenance.
+- `tests/`: Unit test untuk API dan validasi input.
 
 ## 🤖 Otomatisasi
 Repository ini dilengkapi GitHub Actions yang akan **otomatis melakukan training ulang** setiap minggu (Minggu pukul 00:00 UTC) untuk menjaga model tetap update dengan data terbaru.

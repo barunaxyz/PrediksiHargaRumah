@@ -1,8 +1,13 @@
 from flask import Flask, request, jsonify
+from functools import wraps
 import pandas as pd
 import util as utils
+import data_preparation
+import hmac
+import math
 import os
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from collections import deque
 import numpy as np
@@ -14,13 +19,64 @@ from evidently.metrics import DataDriftTable, DatasetDriftMetric
 app = Flask(__name__)
 
 # -----------------------------------------------------------------------------
-# PREDICTION LOGGING SYSTEM
+# AUTHENTICATION HELPER FOR MONITORING ENDPOINTS
+# -----------------------------------------------------------------------------
+def require_api_key(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        configured_key = os.getenv("API_KEY", "")
+        if configured_key:
+            provided_key = request.headers.get("X-API-Key", "")
+            if not hmac.compare_digest(provided_key, configured_key):
+                return jsonify({"status": "error", "message": "Unauthorized"}), 401
+        return f(*args, **kwargs)
+    return decorated
+
+# -----------------------------------------------------------------------------
+# PREDICTION LOGGING SYSTEM (THREAD-SAFE + BOUNDED ROTATION)
 # -----------------------------------------------------------------------------
 MAX_LOG_SIZE = 100
+MAX_LOG_FILE_LINES = 500
+LOG_FILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", "prediction_logs.jsonl")
 prediction_logs = deque(maxlen=MAX_LOG_SIZE)
+log_lock = threading.Lock()
+_log_line_count = 0
+
+def _rotate_log_file_unlocked():
+    """Keep only the most recent MAX_LOG_SIZE lines atomically (caller holds log_lock)."""
+    global _log_line_count
+    log_dir = os.path.dirname(LOG_FILE_PATH)
+    tmp_path = os.path.join(log_dir, ".prediction_logs.tmp")
+    lines_to_keep = [json.dumps(entry) for entry in prediction_logs]
+    with open(tmp_path, "w", encoding="utf-8") as tmp_f:
+        for line in lines_to_keep:
+            tmp_f.write(line + "\n")
+    os.replace(tmp_path, LOG_FILE_PATH)
+    _log_line_count = len(lines_to_keep)
+
+def load_prediction_logs():
+    """Load recent prediction logs from disk on startup"""
+    global _log_line_count
+    if not os.path.exists(LOG_FILE_PATH):
+        return
+    try:
+        with log_lock:
+            count = 0
+            with open(LOG_FILE_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        prediction_logs.append(json.loads(line))
+                        count += 1
+            _log_line_count = count
+            if _log_line_count > MAX_LOG_FILE_LINES:
+                _rotate_log_file_unlocked()
+    except Exception as e:
+        print(f"Failed to load prediction logs: {e}")
 
 def log_prediction(input_data, prediction, status="success", error_msg=None, model_used="Unknown", details=None):
-    """Log each prediction request"""
+    """Log each prediction request (thread-safe in-memory + persistent rotated JSONL)"""
+    global _log_line_count
     log_entry = {
         "timestamp": datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d %H:%M:%S"),
         "input": input_data,
@@ -30,8 +86,36 @@ def log_prediction(input_data, prediction, status="success", error_msg=None, mod
         "model_used": model_used,
         "details": details
     }
-    prediction_logs.append(log_entry)
+    with log_lock:
+        prediction_logs.append(log_entry)
+        try:
+            os.makedirs(os.path.dirname(LOG_FILE_PATH), exist_ok=True)
+            with open(LOG_FILE_PATH, "a", encoding="utf-8") as f:
+                f.write(json.dumps(log_entry) + "\n")
+            _log_line_count += 1
+            if _log_line_count >= MAX_LOG_FILE_LINES:
+                _rotate_log_file_unlocked()
+        except Exception as e:
+            print(f"Failed to persist prediction log: {e}")
     return log_entry
+
+load_prediction_logs()
+
+def parse_strict_int(value, field_name):
+    """Validate that input is an exact integer (reject bool, None, NaN, Inf, fractional float)."""
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"{field_name} must be an integer")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise ValueError(f"{field_name} must be an integer")
+        return int(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped not in ("", "-") and stripped.lstrip("-").isdigit():
+            return int(stripped)
+    raise ValueError(f"{field_name} must be an integer")
 
 # -----------------------------------------------------------------------------
 # DATA DRIFT DETECTION WITH EVIDENTLY
@@ -67,7 +151,7 @@ def load_reference_stats():
                 p = os.path.join(d, "processed", "x_train.pkl")
                 if os.path.exists(p):
                     print(f"Loading reference from {p}")
-                    reference_data = pd.read_pickle(p)
+                    reference_data = utils.pickle_load(p)
                     reference_stats = calc_stats(reference_data)
                     print(f"Loaded {len(reference_data)} rows from pickle.")
                     return
@@ -390,39 +474,42 @@ except Exception as e:
 # Load reference stats for drift detection
 load_reference_stats()
 
-import data_preparation
-# Helper needed for pickle loading if it uses classes from these modules
-
 @app.route('/')
 def home():
     return "House Price Prediction API is Up! (Dual Model Supported)"
 
 @app.route('/predict', methods=['POST'])
 def predict():
+    log_input = {}
     try:
-        data_json = request.get_json()
+        data_json = request.get_json(silent=True)
+        if not isinstance(data_json, dict):
+            return jsonify({"status": "error", "message": "Invalid JSON payload"}), 400
         
         # Expecting input keys matching the predictors
         predictors = config['prediktor'] # LB, LT, KT, KM, GRS
         
-        # Ensure all predictors are present
+        # Ensure all predictors are present and strictly integers
         input_data = {}
         missing_fields = []
         for p in predictors:
             if p not in data_json:
                 missing_fields.append(p)
-            else:
-                input_data[p] = [data_json[p]]
         
         if missing_fields:
-             return jsonify({"error": f"Missing features: {missing_fields}"}), 400
+            return jsonify({"status": "error", "message": f"Missing features: {missing_fields}"}), 400
 
-        # Create DataFrame
-        df = pd.DataFrame(input_data)
-        
-        # Ensure correct data types (int64)
-        for p in predictors:
-            df[p] = df[p].astype('int64')
+        clean_input = {}
+        try:
+            for p in predictors:
+                val = parse_strict_int(data_json[p], p)
+                clean_input[p] = val
+                input_data[p] = [val]
+        except (ValueError, TypeError) as ve:
+            return jsonify({"status": "error", "message": f"Invalid data type: {str(ve)}"}), 400
+
+        log_input = clean_input
+        df = pd.DataFrame(input_data).astype('int64')
 
         # Validate data
         try:
@@ -440,35 +527,35 @@ def predict():
         if model2:
             pred2 = model2.predict(df)[0]
         
-        # Decision Logic: Use the model with higher accuracy
+        # Decision Logic: Use the model with lower MAPE (fallback to higher R2)
         active_prediction = pred1
-        active_model_name = "Model 1 (Linear Regression)"
+        active_model_name = f"Model 1 ({model1_metadata.get('name', 'Linear Regression')})"
         
         model1_r2 = model1_metadata.get("r2", 0)
         model2_r2 = model2_metadata.get("r2", 0)
+        model1_mape = model1_metadata.get("mape", float("inf"))
+        model2_mape = model2_metadata.get("mape", float("inf"))
         
         use_model2 = False
         
         if model2 and model1:
-             if model2_r2 > model1_r2:
+             if model2_mape < model1_mape:
                  use_model2 = True
-                 print(f"Choosing Model 2 (R2: {model2_r2:.4f}) over Model 1 (R2: {model1_r2:.4f})")
+                 print(f"Choosing Model 2 (MAPE: {model2_mape:.2%}) over Model 1 (MAPE: {model1_mape:.2%})")
              else:
-                 print(f"Choosing Model 1 (R2: {model1_r2:.4f}) over Model 2 (R2: {model2_r2:.4f})")
+                 print(f"Choosing Model 1 (MAPE: {model1_mape:.2%}) over Model 2 (MAPE: {model2_mape:.2%})")
         elif model2 and not model1:
             use_model2 = True
             print("Model 1 missing, using Model 2")
              
         if use_model2:
             active_prediction = pred2
-            active_model_name = "Model 2 (Random Forest)"
+            active_model_name = f"Model 2 ({model2_metadata.get('name', 'Advanced Model')})"
         
         # Result
         result = float(active_prediction)
         
-        # Log the successful prediction with clean data (not list format)
-        log_input = {p: data_json[p] for p in predictors}
-        
+        # Log the successful prediction with validated clean data
         details = {
             "model1": {
                 "prediction": float(pred1) if model1 else None,
@@ -476,7 +563,7 @@ def predict():
             },
             "model2": {
                 "prediction": float(pred2) if model2 else None,
-                "r2": model2_metadata.get("r2", 0)
+                "r2": model2_r2
             },
             "switched": active_model_name.startswith("Model 2")
         }
@@ -490,12 +577,13 @@ def predict():
             "details": details
         })
         
-    except Exception as e:
-        # Log the failed prediction
-        log_prediction(data_json if 'data_json' in dir() else {}, None, "error", str(e))
-        return jsonify({"status": "error", "message": str(e)}), 500
+    except Exception:
+        app.logger.exception("Error during prediction")
+        log_prediction(log_input, None, "error", "Internal server error")
+        return jsonify({"status": "error", "message": "Internal server error"}), 500
 
 @app.route('/metrics', methods=['GET'])
+@require_api_key
 def get_metrics():
     try:
         # Resolve metrics.json relative to this file
@@ -503,24 +591,27 @@ def get_metrics():
         metrics_path = os.path.join(base_dir, "models", "metrics.json")
         
         if os.path.exists(metrics_path):
-            import json
             with open(metrics_path, "r") as f:
                 metrics = json.load(f)
             return jsonify({"status": "success", "data": metrics})
         else:
             return jsonify({"status": "error", "message": "Metrics not found"}), 404
-    except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 500
+    except Exception:
+        app.logger.exception("Error loading metrics")
+        return jsonify({"status": "error", "message": "Internal server error"}), 500
 
 @app.route('/logs', methods=['GET'])
+@require_api_key
 def get_logs():
     """Get prediction logs with optional filtering"""
     try:
-        limit = request.args.get('limit', 50, type=int)
+        limit = max(1, min(request.args.get('limit', 50, type=int) or 50, MAX_LOG_SIZE))
         status_filter = request.args.get('status', None)
         
-        logs_list = list(prediction_logs)
+        with log_lock:
+            all_logs = list(prediction_logs)
         
+        logs_list = all_logs
         # Filter by status if specified
         if status_filter:
             logs_list = [log for log in logs_list if log["status"] == status_filter]
@@ -529,8 +620,8 @@ def get_logs():
         logs_list = logs_list[-limit:][::-1]
         
         # Calculate summary stats
-        total_logs = len(prediction_logs)
-        success_count = sum(1 for log in prediction_logs if log["status"] == "success")
+        total_logs = len(all_logs)
+        success_count = sum(1 for log in all_logs if log["status"] == "success")
         error_count = total_logs - success_count
         
         return jsonify({
@@ -545,14 +636,17 @@ def get_logs():
                 }
             }
         })
-    except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 500
+    except Exception:
+        app.logger.exception("Error fetching logs")
+        return jsonify({"status": "error", "message": "Internal server error"}), 500
 
 @app.route('/drift', methods=['GET'])
+@require_api_key
 def get_drift():
     """Get data drift analysis using Evidently"""
     try:
-        recent_logs = list(prediction_logs)
+        with log_lock:
+            recent_logs = list(prediction_logs)
         
         # Use Evidently-based drift detection
         drift_analysis = calculate_drift_evidently(recent_logs)
@@ -568,11 +662,12 @@ def get_drift():
                 "data": {
                     "overall_status": "insufficient_data",
                     "message": "Minimal 5 prediksi berhasil diperlukan untuk analisis drift",
-                    "current_samples": len([l for l in recent_logs if l.get("status") == "success"])
+                    "current_samples": len([entry for entry in recent_logs if entry.get("status") == "success"])
                 }
             })
-    except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 500
+    except Exception:
+        app.logger.exception("Error computing drift")
+        return jsonify({"status": "error", "message": "Internal server error"}), 500
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000)

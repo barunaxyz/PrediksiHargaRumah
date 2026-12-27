@@ -11,7 +11,9 @@ services:
       - ./config:/app/config
       - ./data:/app/data
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
+    environment:
+      - API_KEY=${API_KEY:-}
     restart: always
 
   house_price_frontend:
@@ -27,6 +29,7 @@ services:
       - house_price_api
     environment:
       - API_URL=http://house_price_api:5000
+      - API_KEY=${API_KEY:-}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD}
     restart: always

@@ -44,31 +44,21 @@ def cek_data(data_rumah, konfig, api: bool = False):
             
         return data_valid
     else:
-        # API validation still strict? Or return bool?
-        # Existing code was assert... let's keep it strict for API input validation
-        # But wait, original code did `else: pass`.
-        # API doesn't use this branch? check call site 'cek_data(df, config, True)'
-        # Ah, the original code had:
-        # if not api:
-        #    asserts...
-        # else:
-        #    pass
-        
-        # So API mode did NOTHING! 
-        # But wait, app.py calls it:
-        # try: data_preparation.cek_data(df, config, True) except AssertionError...
-        # If 'else: pass' was there, app.py validation was fake?
-        # Let's check original code again.
-        
-        # Original:
-        # if not api:
-        #    ... asserts
-        # else:
-        #    pass
-        
-        # So yes, API validation was empty.
-        # I should probably leave it empty or make it useful.
-        # For now, preserve existing behavior (pass) to avoid breaking app.py logic if it relied on it passing.
+        # Validasi input API terhadap rentang yang dikonfigurasi di config/params.yaml
+        range_map = {
+            "LB": "rentang_LB",
+            "LT": "rentang_LT",
+            "KT": "rentang_KT",
+            "KM": "rentang_KM",
+            "GRS": "rentang_GRS",
+        }
+        for col, range_key in range_map.items():
+            if col in data_rumah.columns and range_key in konfig:
+                min_val, max_val = konfig[range_key]
+                val = data_rumah[col].iloc[0]
+                assert min_val <= val <= max_val, (
+                    f"{col} harus berada di rentang {min_val} - {max_val} (diterima: {val})"
+                )
         return data_rumah
                                                       
         
