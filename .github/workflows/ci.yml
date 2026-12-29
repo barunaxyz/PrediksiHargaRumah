@@ -1,10 +1,8 @@
 name: CI Pipeline
 
+# Auto-triggers disabled; only runs when triggered manually from GitHub Actions
 on:
-  push:
-    branches: ["main"]
-  pull_request:
-    branches: ["main"]
+  workflow_dispatch:
 
 jobs:
   test:

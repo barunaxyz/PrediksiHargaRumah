@@ -1,8 +1,7 @@
 name: Weekly Model Retraining
 
+# Schedule disabled; only runs when triggered manually from GitHub Actions
 on:
-  schedule:
-    - cron: "0 0 * * 0" # Every Sunday at midnight UTC
   workflow_dispatch:
 
 permissions:
